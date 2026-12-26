@@ -12,6 +12,8 @@ import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -56,11 +58,17 @@ class MainActivity : AppCompatActivity() {
     inner class Bridge {
         @JavascriptInterface
         fun executeAction(json: String): String {
-            var result = ""
+            var result = "OK"
+            val latch = CountDownLatch(1)
             runOnUiThread {
-                result = executor.executeJson(json)
+                try {
+                    result = executor.executeJson(json)
+                } finally {
+                    latch.countDown()
+                }
             }
-            return if (result.isBlank()) "OK" else result
+            latch.await(3, TimeUnit.SECONDS)
+            return result
         }
     }
 }
