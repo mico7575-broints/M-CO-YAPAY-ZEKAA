@@ -148,8 +148,7 @@ class MainActivity : AppCompatActivity() {
         val perms = mutableListOf(
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.SEND_SMS
+            Manifest.permission.CALL_PHONE
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -201,51 +200,47 @@ class MainActivity : AppCompatActivity() {
         val q = query.trim()
         if (q.isEmpty()) return "Konum boş"
         val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(q)}")
-        val mapIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
-            setPackage("com.google.android.apps.maps")
+        val intent = Intent(Intent.ACTION_VIEW, geoUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
-            startActivity(mapIntent)
+            startActivity(intent)
             "Haritalar açıldı: $q"
         } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, geoUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(fallback)
-            "Harita uygulaması açıldı: $q"
+            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(q)}")
+            startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "Tarayıcıda harita açıldı: $q"
         }
     }
 
     private fun sendAppMessage(app: String, target: String, text: String, autoSend: Boolean): String {
         val cleanApp = app.lowercase().trim()
-        val phone = findPhoneByName(target) ?: target.filter { it.isDigit() || it == '+' }
+        val rawPhone = findPhoneByName(target) ?: target
+        var digits = rawPhone.filter { it.isDigit() }
+        if (digits.startsWith("0") && digits.length == 11) {
+            digits = "90$digits"
+        }
 
         if (cleanApp.contains("sms") || cleanApp.contains("mesaj")) {
-            val smsUri = Uri.parse("smsto:$phone")
-            val intent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
+            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
                 putExtra("sms_body", text)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            startActivity(intent)
-            return "SMS ekranı açıldı: $target"
+            startActivity(smsIntent)
+            return "SMS açıldı"
         }
 
-        // Varsayılan: WhatsApp (veya executor üzerinden aksiyon)
-        val digits = phone.filter { it.isDigit() }
         val waUri = if (digits.isNotEmpty()) {
-            Uri.parse("https://wa.me/$digits?text=${Uri.encode(text)}")
+            Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(text)}")
         } else {
-            Uri.parse("https://wa.me/?text=${Uri.encode(text)}")
+            Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode(text)}")
         }
         val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-            setPackage("com.whatsapp")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
             startActivity(waIntent)
             if (autoSend) {
-                // Erişilebilirlik servisi açıksa mevcut whatsapp_send akışını da tetikleyebilirsin
                 executor.executeJson(
                     JSONObject().apply {
                         put("type", "whatsapp_send")
@@ -255,7 +250,7 @@ class MainActivity : AppCompatActivity() {
                     }.toString()
                 )
             }
-            "WhatsApp açıldı: $target"
+            "WhatsApp açıldı"
         } catch (_: Exception) {
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
