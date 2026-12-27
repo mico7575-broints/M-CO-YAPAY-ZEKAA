@@ -18,7 +18,6 @@ class ActionExecutor(private val context: Context) {
         return try {
             val obj = JSONObject(json)
             val intentType = obj.optString("intent", obj.optString("type", obj.optString("action", ""))).lowercase()
-
             when (intentType) {
                 "open_app", "app" -> openApp(obj.optString("app", obj.optString("name", "")))
                 "open_map", "map" -> openMap(obj.optString("query", obj.optString("location", "")))
@@ -32,7 +31,6 @@ class ActionExecutor(private val context: Context) {
                 "media", "volume" -> controlAudio(obj.optString("action", obj.optString("mode", "")))
                 "torch", "flashlight" -> toggleTorch(obj.optBoolean("enabled", !torchEnabled))
                 "settings", "open_settings" -> openSettings(obj.optString("section", obj.optString("target", "")))
-                "accessibility", "ui_action" -> runAccessibilityHint(obj)
                 else -> "Bilinmeyen aksiyon: $intentType"
             }
         } catch (e: Exception) {
@@ -64,8 +62,7 @@ class ActionExecutor(private val context: Context) {
             }
         }
 
-        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        val match = installed.firstOrNull { app ->
+        val match = pm.getInstalledApplications(PackageManager.GET_META_DATA).firstOrNull { app ->
             val label = pm.getApplicationLabel(app).toString().lowercase()
             label.contains(query) || query.contains(label)
         } ?: return "Uygulama bulunamadı: $rawName"
@@ -79,16 +76,18 @@ class ActionExecutor(private val context: Context) {
     fun openMap(query: String): String {
         val q = query.trim()
         if (q.isEmpty()) return "Konum boş"
-        val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(q)}")
-        val intent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+        val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(q)}")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
-            context.startActivity(intent)
+            context.startActivity(geoIntent)
             "Haritalar açıldı: $q"
         } catch (_: Exception) {
-            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(q)}")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(q)}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(webIntent)
             "Tarayıcıda harita açıldı: $q"
         }
     }
@@ -97,16 +96,15 @@ class ActionExecutor(private val context: Context) {
         val cleanApp = app.lowercase().trim()
         val rawPhone = findPhoneByName(target) ?: target
         var digits = rawPhone.filter { it.isDigit() }
-        if (digits.startsWith("0") && digits.length == 11) {
-            digits = "90$digits"
-        }
+        if (digits.startsWith("0") && digits.length == 11) digits = "90$digits"
 
         if (cleanApp.contains("sms") || cleanApp.contains("mesaj")) {
-            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
-                putExtra("sms_body", text)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(smsIntent)
+            context.startActivity(
+                Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
+                    putExtra("sms_body", text)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
             return "SMS açıldı"
         }
 
@@ -115,12 +113,12 @@ class ActionExecutor(private val context: Context) {
         } else {
             Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode(text)}")
         }
-        val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         return try {
-            context.startActivity(waIntent)
-            if (autoSend) "WhatsApp açıldı (otomatik gönderim için erişilebilirlik aktif olmalı)" else "WhatsApp açıldı"
+            context.startActivity(Intent(Intent.ACTION_VIEW, waUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (autoSend && MicoAccessibilityService.isReady()) {
+                MicoAccessibilityService.instance?.sendWhatsAppMessage(messageText = null)
+            }
+            "WhatsApp açıldı"
         } catch (_: Exception) {
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -128,17 +126,16 @@ class ActionExecutor(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(share, "Mesaj gönder").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "Paylaşım menüsü açıldı"
+            "Paylaşım açıldı"
         }
     }
 
     fun callContact(name: String): String {
         val number = findPhoneByName(name) ?: return "Rehberde $name bulunamadı"
-        val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-        return "Arama başlatıldı: $name ($number)"
+        context.startActivity(
+            Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return "Arama başlatıldı: $name"
     }
 
     private fun controlAudio(action: String): String {
@@ -177,25 +174,10 @@ class ActionExecutor(private val context: Context) {
             "wifi" -> Settings.ACTION_WIFI_SETTINGS
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
             "accessibility", "erisilebilirlik" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
-            "tts", "ses" -> "com.android.settings.TTS_SETTINGS"
             else -> Settings.ACTION_SETTINGS
         }
-        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        return try {
-            context.startActivity(intent)
-            "Ayarlar açıldı"
-        } catch (_: Exception) {
-            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "Genel ayarlar açıldı"
-        }
-    }
-
-    private fun runAccessibilityHint(obj: JSONObject): String {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-        return "Erişilebilirlik ayarlarını açın: ${obj.optString("operation", "ui_action")}"
+        context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Ayarlar açıldı"
     }
 
     private fun findPhoneByName(name: String): String? {
