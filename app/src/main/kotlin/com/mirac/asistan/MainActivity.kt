@@ -4,10 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.ContactsContract
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -46,8 +44,8 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     val hookJs = """
                         (function() {
-                          if (window.__micoHooked) return;
-                          window.__micoHooked = true;
+                          if (window.__micoJarvisHooked) return;
+                          window.__micoJarvisHooked = true;
                           let lastSpoken = "";
                           let lastCmd = "";
                           let timer = null;
@@ -57,36 +55,68 @@ class MainActivity : AppCompatActivity() {
                             return node.innerText.replace(/\s+/g, " ").trim();
                           }
 
-                          function runCommandIfPresent(text) {
-                            const mapMatch = text.match(/(?:HAR[İI]TA|KONUM)\s*:\s*([^\n]+)/i);
-                            if (mapMatch && window.AndroidBridge && window.AndroidBridge.openMap) {
-                              const q = mapMatch[1].trim();
-                              const key = "MAP:" + q;
+                          function dispatchJarvisFromText(text) {
+                            const t = (text || "").trim();
+                            if (!t || !window.AndroidBridge || !window.AndroidBridge.runJarvis) return;
+
+                            const torchMatch = t.match(/\bfener[iİ]?\s*(aç|kapat)\b/i);
+                            if (torchMatch) {
+                              const enabled = /aç/i.test(torchMatch[1]);
+                              const key = "TORCH:" + enabled;
                               if (key !== lastCmd) {
                                 lastCmd = key;
-                                window.AndroidBridge.openMap(q);
+                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "torch", enabled }));
+                                return;
                               }
                             }
 
-                            const msgMatch = text.match(/MESAJ\s*:\s*([^|]+)\|([^|]+)\|(.+)/i);
-                            if (msgMatch && window.AndroidBridge && window.AndroidBridge.sendMessage) {
+                            const volMatch = t.match(/\bses[iİ]?\s*(aç|kıs|sessiz)/i);
+                            if (volMatch) {
+                              const mode = /kıs/i.test(volMatch[1]) ? "volume_down" : (/sessiz/i.test(volMatch[1]) ? "mute" : "volume_up");
+                              const key = "VOL:" + mode;
+                              if (key !== lastCmd) {
+                                lastCmd = key;
+                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "media", action: mode }));
+                                return;
+                              }
+                            }
+
+                            const openAppMatch = t.match(/([A-Za-zÇĞİÖŞÜçğıöşü0-9\s]{2,30}?)(?:'[iyıuü]|yi|yı|yu|yü)?\s*(?:uygulamasını|uygulamas[ıi]|uygulamay[ıi])?\s*aç(?:ıyorum|ıldı)?\b/i);
+                            if (openAppMatch && /(aç|uygulama)/i.test(t) && !/harita|konum|mesaj|kamera\s*fener/i.test(t)) {
+                              const app = openAppMatch[1].trim();
+                              const key = "APP:" + app.toLowerCase();
+                              if (key !== lastCmd && app.length >= 2) {
+                                lastCmd = key;
+                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "open_app", app }));
+                                return;
+                              }
+                            }
+
+                            const mapMatch = t.match(/(?:HAR[İI]TA|KONUM)\s*:\s*([^\n]+)/i);
+                            if (mapMatch) {
+                              const q = mapMatch[1].trim();
+                              const key = "MAP:" + q.toLowerCase();
+                              if (key !== lastCmd) {
+                                lastCmd = key;
+                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "open_map", query: q }));
+                              }
+                            }
+
+                            const msgMatch = t.match(/MESAJ\s*:\s*([^|]+)\|([^|]+)\|(.+)/i);
+                            if (msgMatch) {
                               const target = msgMatch[1].trim();
                               const app = msgMatch[2].trim();
                               const body = msgMatch[3].trim();
                               const key = "MSG:" + target + "|" + app + "|" + body;
                               if (key !== lastCmd) {
                                 lastCmd = key;
-                                window.AndroidBridge.sendMessage(app, target, body, true);
-                              }
-                            }
-
-                            const callMatch = text.match(/ARA\s*:\s*([^\n]+)/i);
-                            if (callMatch && window.AndroidBridge && window.AndroidBridge.callContact) {
-                              const name = callMatch[1].trim();
-                              const key = "CALL:" + name;
-                              if (key !== lastCmd) {
-                                lastCmd = key;
-                                window.AndroidBridge.callContact(name);
+                                window.AndroidBridge.runJarvis(JSON.stringify({
+                                  intent: "send_message",
+                                  app,
+                                  target,
+                                  text: body,
+                                  autoSend: true
+                                }));
                               }
                             }
                           }
@@ -97,7 +127,7 @@ class MainActivity : AppCompatActivity() {
                             clearTimeout(timer);
                             timer = setTimeout(() => {
                               lastSpoken = clean;
-                              runCommandIfPresent(clean);
+                              dispatchJarvisFromText(clean);
                               if (window.AndroidBridge && typeof window.AndroidBridge.speak === "function") {
                                 window.AndroidBridge.speak(clean.slice(0, 800));
                               }
@@ -148,7 +178,8 @@ class MainActivity : AppCompatActivity() {
         val perms = mutableListOf(
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CALL_PHONE
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.CAMERA
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -196,96 +227,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openMapLocation(query: String): String {
-        val q = query.trim()
-        if (q.isEmpty()) return "Konum boş"
-        val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(q)}")
-        val intent = Intent(Intent.ACTION_VIEW, geoUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return try {
-            startActivity(intent)
-            "Haritalar açıldı: $q"
-        } catch (_: Exception) {
-            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(q)}")
-            startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "Tarayıcıda harita açıldı: $q"
-        }
-    }
-
-    private fun sendAppMessage(app: String, target: String, text: String, autoSend: Boolean): String {
-        val cleanApp = app.lowercase().trim()
-        val rawPhone = findPhoneByName(target) ?: target
-        var digits = rawPhone.filter { it.isDigit() }
-        if (digits.startsWith("0") && digits.length == 11) {
-            digits = "90$digits"
-        }
-
-        if (cleanApp.contains("sms") || cleanApp.contains("mesaj")) {
-            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
-                putExtra("sms_body", text)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(smsIntent)
-            return "SMS açıldı"
-        }
-
-        val waUri = if (digits.isNotEmpty()) {
-            Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(text)}")
-        } else {
-            Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode(text)}")
-        }
-        val waIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return try {
-            startActivity(waIntent)
-            if (autoSend) {
-                executor.executeJson(
-                    JSONObject().apply {
-                        put("type", "whatsapp_send")
-                        put("name", target)
-                        put("text", text)
-                        put("autoSend", true)
-                    }.toString()
-                )
-            }
-            "WhatsApp açıldı"
-        } catch (_: Exception) {
-            val share = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, text)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(Intent.createChooser(share, "Mesaj gönder"))
-            "Paylaşım menüsü açıldı"
-        }
-    }
-
-    private fun callContactByName(name: String): String {
-        val number = findPhoneByName(name) ?: return "Rehberde $name bulunamadı"
-        val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(intent)
-        return "Arama başlatıldı: $name ($number)"
-    }
-
-    private fun findPhoneByName(name: String): String? {
-        if (name.isBlank()) return null
-        val cursor = contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-            arrayOf("%$name%"),
-            null
-        ) ?: return null
-        cursor.use {
-            if (it.moveToFirst()) return it.getString(0)
-        }
-        return null
-    }
-
     override fun onDestroy() {
         speechRecognizer?.destroy()
         super.onDestroy()
@@ -308,58 +249,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun openMap(query: String): String {
-            var res = "OK"
-            val latch = CountDownLatch(1)
-            runOnUiThread {
-                try {
-                    res = openMapLocation(query)
-                } finally {
-                    latch.countDown()
-                }
-            }
-            latch.await(3, TimeUnit.SECONDS)
-            return res
-        }
-
-        @JavascriptInterface
-        fun sendMessage(app: String, target: String, text: String, autoSend: Boolean): String {
-            var res = "OK"
-            val latch = CountDownLatch(1)
-            runOnUiThread {
-                try {
-                    res = sendAppMessage(app, target, text, autoSend)
-                } finally {
-                    latch.countDown()
-                }
-            }
-            latch.await(3, TimeUnit.SECONDS)
-            return res
-        }
-
-        @JavascriptInterface
-        fun callContact(name: String): String {
-            var res = "OK"
-            val latch = CountDownLatch(1)
-            runOnUiThread {
-                try {
-                    res = callContactByName(name)
-                } finally {
-                    latch.countDown()
-                }
-            }
-            latch.await(3, TimeUnit.SECONDS)
-            return res
-        }
-
-        @JavascriptInterface
-        fun executeAction(json: String): String {
+        fun runJarvis(json: String): String {
             var result = "OK"
             val latch = CountDownLatch(1)
             runOnUiThread {
                 try {
                     val obj = JSONObject(json)
-                    when (obj.optString("type", obj.optString("action", ""))) {
+                    val intentName = obj.optString("intent", obj.optString("type", "")).lowercase()
+                    when (intentName) {
                         "speak", "tts" -> {
                             val t = obj.optString("text", "")
                             val svc = VoiceAssistantService.instance
@@ -370,20 +267,6 @@ class MainActivity : AppCompatActivity() {
                             beginSpeechRecognition()
                             result = "LISTENING"
                         }
-                        "map", "open_map" -> {
-                            result = openMapLocation(obj.optString("query", obj.optString("location", "")))
-                        }
-                        "message", "send_message" -> {
-                            result = sendAppMessage(
-                                obj.optString("app", "whatsapp"),
-                                obj.optString("target", obj.optString("name", "")),
-                                obj.optString("text", ""),
-                                obj.optBoolean("autoSend", true)
-                            )
-                        }
-                        "call", "voice_call" -> {
-                            result = callContactByName(obj.optString("name", ""))
-                        }
                         else -> result = executor.executeJson(json)
                     }
                 } finally {
@@ -393,5 +276,8 @@ class MainActivity : AppCompatActivity() {
             latch.await(3, TimeUnit.SECONDS)
             return result
         }
+
+        @JavascriptInterface
+        fun executeAction(json: String): String = runJarvis(json)
     }
 }
