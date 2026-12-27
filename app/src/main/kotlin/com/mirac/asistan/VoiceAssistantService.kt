@@ -42,8 +42,7 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val tr = Locale("tr", "TR")
-            val res = tts?.setLanguage(tr)
+            val res = tts?.setLanguage(Locale("tr", "TR"))
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tts?.language = Locale.getDefault()
             }
@@ -67,7 +66,7 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
     private fun startForegroundSafe() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Miço Zeka Aktif")
-            .setContentText("Sesli asistan ve arka plan desteği çalışıyor")
+            .setContentText("Jarvis ses ve otomasyon servisi çalışıyor")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
