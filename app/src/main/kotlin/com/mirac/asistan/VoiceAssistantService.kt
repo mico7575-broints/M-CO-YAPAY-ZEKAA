@@ -1,3 +1,4 @@
+
 package com.mirac.asistan
 
 import android.app.Notification
@@ -18,6 +19,7 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
         const val CHANNEL_ID = "mico_voice_channel"
         @Volatile var instance: VoiceAssistantService? = null
         private var pendingSpeakText: String? = null
+        private var pendingRate: Float = 1.22f
     }
 
     private var tts: TextToSpeech? = null
@@ -33,9 +35,10 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafe()
+        val rate = intent?.getFloatExtra("speech_rate", 1.22f) ?: 1.22f
         val textToSpeak = intent?.getStringExtra("speak_text")
         if (!textToSpeak.isNullOrBlank()) {
-            speak(textToSpeak)
+            speak(textToSpeak, rate)
         }
         return START_STICKY
     }
@@ -48,25 +51,34 @@ class VoiceAssistantService : Service(), TextToSpeech.OnInitListener {
             }
             ttsReady = true
             pendingSpeakText?.let {
+                val r = pendingRate
                 pendingSpeakText = null
-                speak(it)
+                speak(it, r)
             }
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, rate: Float = 1.22f) {
         if (text.isBlank()) return
+        val clampedRate = rate.coerceIn(0.75f, 1.8f)
         if (!ttsReady || tts == null) {
             pendingSpeakText = text
+            pendingRate = clampedRate
             return
         }
+        tts?.setSpeechRate(clampedRate)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mico_utt_${System.currentTimeMillis()}")
+    }
+
+    fun stopSpeaking() {
+        pendingSpeakText = null
+        tts?.stop()
     }
 
     private fun startForegroundSafe() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Miço Zeka Aktif")
-            .setContentText("Jarvis ses ve otomasyon servisi çalışıyor")
+            .setContentText("Ses ve otomasyon servisi hazır")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
