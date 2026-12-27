@@ -26,6 +26,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var executor: ActionExecutor
     private var speechRecognizer: SpeechRecognizer? = null
+    private var autoSpeakEnabled = true
+    private var speechRate = 1.22f
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,12 +35,13 @@ class MainActivity : AppCompatActivity() {
         executor = ActionExecutor(this)
 
         requestNeededPermissions()
-        startVoiceService(null)
+        startVoiceService(null, speechRate)
 
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
@@ -49,6 +52,20 @@ class MainActivity : AppCompatActivity() {
                           let lastSpoken = "";
                           let lastCmd = "";
                           let timer = null;
+
+                          function syncAutoSpeakFromUi() {
+                            const btn = document.getElementById("autoSpeakBtn");
+                            if (!btn || !window.AndroidBridge) return;
+                            const isOpen = !/kapali|kapalı/i.test(btn.textContent || "");
+                            window.AndroidBridge.setAutoSpeak(isOpen);
+                          }
+
+                          document.addEventListener("click", (e) => {
+                            if (e.target && e.target.id === "autoSpeakBtn") {
+                              setTimeout(syncAutoSpeakFromUi, 50);
+                            }
+                          }, true);
+                          syncAutoSpeakFromUi();
 
                           function cleanText(node) {
                             if (!node || !node.innerText) return "";
@@ -81,17 +98,6 @@ class MainActivity : AppCompatActivity() {
                               }
                             }
 
-                            const openAppMatch = t.match(/([A-Za-zÇĞİÖŞÜçğıöşü0-9\s]{2,30}?)(?:'[iyıuü]|yi|yı|yu|yü)?\s*(?:uygulamasını|uygulamas[ıi]|uygulamay[ıi])?\s*aç(?:ıyorum|ıldı)?\b/i);
-                            if (openAppMatch && /(aç|uygulama)/i.test(t) && !/harita|konum|mesaj|kamera\s*fener/i.test(t)) {
-                              const app = openAppMatch[1].trim();
-                              const key = "APP:" + app.toLowerCase();
-                              if (key !== lastCmd && app.length >= 2) {
-                                lastCmd = key;
-                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "open_app", app }));
-                                return;
-                              }
-                            }
-
                             const mapMatch = t.match(/(?:HAR[İI]TA|KONUM)\s*:\s*([^\n]+)/i);
                             if (mapMatch) {
                               const q = mapMatch[1].trim();
@@ -111,27 +117,33 @@ class MainActivity : AppCompatActivity() {
                               if (key !== lastCmd) {
                                 lastCmd = key;
                                 window.AndroidBridge.runJarvis(JSON.stringify({
-                                  intent: "send_message",
-                                  app,
-                                  target,
-                                  text: body,
-                                  autoSend: true
+                                  intent: "send_message", app, target, text: body, autoSend: true
                                 }));
+                              }
+                            }
+
+                            const callMatch = t.match(/ARA\s*:\s*([^\n]+)/i);
+                            if (callMatch) {
+                              const name = callMatch[1].trim();
+                              const key = "CALL:" + name.toLowerCase();
+                              if (key !== lastCmd) {
+                                lastCmd = key;
+                                window.AndroidBridge.runJarvis(JSON.stringify({ intent: "call", name }));
                               }
                             }
                           }
 
-                          function speakLatest(candidateText) {
+                          function handleLatest(candidateText) {
                             const clean = (candidateText || "").trim();
                             if (!clean || clean.length < 2 || clean === lastSpoken) return;
                             clearTimeout(timer);
                             timer = setTimeout(() => {
                               lastSpoken = clean;
                               dispatchJarvisFromText(clean);
-                              if (window.AndroidBridge && typeof window.AndroidBridge.speak === "function") {
-                                window.AndroidBridge.speak(clean.slice(0, 800));
+                              if (window.AndroidBridge && typeof window.AndroidBridge.speakAuto === "function") {
+                                window.AndroidBridge.speakAuto(clean.slice(0, 800));
                               }
-                            }, 500);
+                            }, 450);
                           }
 
                           const observer = new MutationObserver((mutations) => {
@@ -143,7 +155,7 @@ class MainActivity : AppCompatActivity() {
                                 const role = (el.getAttribute && (el.getAttribute("data-role") || el.getAttribute("data-sender") || "")).toLowerCase();
                                 if (cls.includes("user") || role.includes("user") || role.includes("me")) continue;
                                 const txt = cleanText(el);
-                                if (txt.length >= 2) speakLatest(txt);
+                                if (txt.length >= 2) handleLatest(txt);
                               }
                             }
                           });
@@ -156,19 +168,22 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(hookJs, null)
                 }
             }
+
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     runOnUiThread { request.grant(request.resources) }
                 }
             }
+
             addJavascriptInterface(Bridge(), "AndroidBridge")
             loadUrl("https://Mico-YapayZeka.wuaze.com")
         }
         setContentView(webView)
     }
 
-    private fun startVoiceService(speakText: String?) {
+    private fun startVoiceService(speakText: String?, rate: Float) {
         val intent = Intent(this, VoiceAssistantService::class.java).apply {
+            putExtra("speech_rate", rate)
             if (!speakText.isNullOrBlank()) putExtra("speak_text", speakText)
         }
         ContextCompat.startForegroundService(this, intent)
@@ -234,10 +249,29 @@ class MainActivity : AppCompatActivity() {
 
     inner class Bridge {
         @JavascriptInterface
+        fun setAutoSpeak(enabled: Boolean) {
+            autoSpeakEnabled = enabled
+            if (!enabled) {
+                runOnUiThread { VoiceAssistantService.instance?.stopSpeaking() }
+            }
+        }
+
+        @JavascriptInterface
+        fun setSpeechRate(rate: Float) {
+            speechRate = rate.coerceIn(0.75f, 1.8f)
+        }
+
+        @JavascriptInterface
+        fun speakAuto(text: String): String {
+            if (!autoSpeakEnabled) return "MUTED"
+            return speak(text)
+        }
+
+        @JavascriptInterface
         fun speak(text: String): String {
             runOnUiThread {
                 val svc = VoiceAssistantService.instance
-                if (svc != null) svc.speak(text) else startVoiceService(text)
+                if (svc != null) svc.speak(text, speechRate) else startVoiceService(text, speechRate)
             }
             return "SPEAKING"
         }
@@ -254,21 +288,7 @@ class MainActivity : AppCompatActivity() {
             val latch = CountDownLatch(1)
             runOnUiThread {
                 try {
-                    val obj = JSONObject(json)
-                    val intentName = obj.optString("intent", obj.optString("type", "")).lowercase()
-                    when (intentName) {
-                        "speak", "tts" -> {
-                            val t = obj.optString("text", "")
-                            val svc = VoiceAssistantService.instance
-                            if (svc != null) svc.speak(t) else startVoiceService(t)
-                            result = "SPEAKING"
-                        }
-                        "listen", "mic" -> {
-                            beginSpeechRecognition()
-                            result = "LISTENING"
-                        }
-                        else -> result = executor.executeJson(json)
-                    }
+                    result = executor.executeJson(json)
                 } finally {
                     latch.countDown()
                 }
@@ -276,8 +296,5 @@ class MainActivity : AppCompatActivity() {
             latch.await(3, TimeUnit.SECONDS)
             return result
         }
-
-        @JavascriptInterface
-        fun executeAction(json: String): String = runJarvis(json)
     }
 }
